@@ -1,0 +1,337 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "operation": "getAll",
+        "limit": 500,
+        "simple": false,
+        "filters": {
+          "q": "={{ $json.query }}"
+        },
+        "options": {}
+      },
+      "name": "Get Sent Emails1",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [
+        1392,
+        480
+      ],
+      "id": "283e4902-6ca4-41c5-a87b-b96ab1baf8de",
+      "webhookId": "261d2d46-d545-48cd-a668-14bb544210b1",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "BICizHmvmvWQTwva",
+          "name": "Info Gmail"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst results = [];\n\nfor (const item of items) {\n  const headers = item.json.headers || {};\n  const rawSubject = headers.subject || '';\n  const sender = headers.sender || headers.from || '';\n  const to = headers.to || '';\n  const date = headers.date || '';\n  const messageId = item.json.id || '';\n  const threadId = item.json.threadId || '';\n  const inReplyTo = headers['in-reply-to'] || '';\n\n  // Strip 'Subject: ' prefix if present (Gmail sometimes includes it)\n  const subject = rawSubject.replace(/^Subject:\\s*/i, '').trim();\n\n  // Classify action type\n  // Check Forward FIRST - use non-anchored match as fallback\n  // to catch 'Fwd:' anywhere in case of nested prefixes like 'Re: Fwd:'\n  let actionType = 'New';\n  if (subject.match(/^fwd?:/i) || subject.match(/^fw:/i) || rawSubject.match(/\\bfwd?:/i) || rawSubject.match(/\\bfw:/i)) {\n    actionType = 'Forward';\n  } else if (inReplyTo || subject.match(/^re:/i) || rawSubject.match(/\\bre:/i)) {\n    actionType = 'Reply';\n  }\n\n  // Extract agent name from sender/from header\n  let agent = sender || 'Unknown';\n  const nameMatch = agent.match(/^([^<]+)/);\n  if (nameMatch && nameMatch[1].trim()) {\n    agent = nameMatch[1].trim();\n  }\n\n  results.push({\n    json: {\n      messageId,\n      threadId,\n      subject: rawSubject,\n      to,\n      from: headers.from || '',\n      agent,\n      actionType,\n      actionTime: date,\n      inReplyTo\n    }\n  });\n}\n\nreturn results;"
+      },
+      "name": "Classify Emails1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1632,
+        480
+      ],
+      "id": "8d01f335-dfba-46db-af9d-0d01105f6b01"
+    },
+    {
+      "parameters": {
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/threads/{{ $json.threadId }}?format=metadata&metadataHeaders=Date&metadataHeaders=From",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {}
+      },
+      "name": "Get Thread Details1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1872,
+        480
+      ],
+      "id": "9c87a2e6-d74b-4bd1-8a50-9cdeda063a42",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "BICizHmvmvWQTwva",
+          "name": "Info Gmail"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const threadItems = $input.all();\nconst classifiedItems = $('Classify Emails1').all();\nconst results = [];\n\nfor (let i = 0; i < threadItems.length; i++) {\n  const thread = threadItems[i].json;\n  const classified = classifiedItems[i].json;\n  const messages = thread.messages || [];\n\n  let receivedTime = 'N/A';\n  let responseTimeDisplay = 'N/A';\n\n  // For Replies and Forwards, find the message the agent responded to\n  if (classified.actionType !== 'New' && messages.length > 1) {\n    const agentMsgIndex = messages.findIndex(m => m.id === classified.messageId);\n\n    if (agentMsgIndex > 0) {\n      const previousMsg = messages[agentMsgIndex - 1];\n      const dateHeader = (previousMsg.payload?.headers || []).find(\n        h => h.name.toLowerCase() === 'date'\n      );\n\n      if (dateHeader) {\n        receivedTime = dateHeader.value;\n\n        const received = new Date(receivedTime);\n        const acted = new Date(classified.actionTime);\n        const diffMs = acted - received;\n\n        if (!isNaN(diffMs) && diffMs >= 0) {\n          const totalMinutes = Math.floor(diffMs / 60000);\n          const hours = Math.floor(totalMinutes / 60);\n          const minutes = totalMinutes % 60;\n\n          if (hours > 0) {\n            responseTimeDisplay = `${hours}h ${minutes}m`;\n          } else {\n            responseTimeDisplay = `${minutes}m`;\n          }\n        }\n      }\n    }\n  }\n\n  let formattedActionTime = classified.actionTime;\n  try {\n    const d = new Date(classified.actionTime);\n    if (!isNaN(d)) {\n      formattedActionTime = d.toISOString().replace('T', ' ').substring(0, 19);\n    }\n  } catch(e) {}\n\n  let formattedReceivedTime = receivedTime;\n  if (receivedTime !== 'N/A') {\n    try {\n      const d = new Date(receivedTime);\n      if (!isNaN(d)) {\n        formattedReceivedTime = d.toISOString().replace('T', ' ').substring(0, 19);\n      }\n    } catch(e) {}\n  }\n\n  results.push({\n    json: {\n      agent: classified.agent,\n      actionType: classified.actionType,\n      subject: classified.subject,\n      from: classified.from,\n      to: classified.to,\n      actionTime: formattedActionTime,\n      receivedTime: formattedReceivedTime,\n      responseTime: responseTimeDisplay,\n      messageId: classified.messageId,\n      threadId: classified.threadId,\nemailLink: `https://mail.google.com/mail/u/info@placescollective.com/#inbox/${classified.messageId}`\n    }\n  });\n}\n\nreturn results;"
+      },
+      "name": "Calculate Response Time1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        2112,
+        480
+      ],
+      "id": "ed5be06d-66d1-4775-a092-ae6652ac4808"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "12snYuCISM_gKQi9-ktKORA8nRwArfhg75t6mYcQepqc",
+          "mode": "list",
+          "cachedResultName": "AgentReplies",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/12snYuCISM_gKQi9-ktKORA8nRwArfhg75t6mYcQepqc/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": 2032846722,
+          "mode": "list",
+          "cachedResultName": "Sheet3",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/12snYuCISM_gKQi9-ktKORA8nRwArfhg75t6mYcQepqc/edit#gid=2032846722"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Agent": "={{ $json.agent }}",
+            "Action Type": "={{ $json.actionType }}",
+            "Subject": "={{ $json.subject }}",
+            "From": "={{ $json.from }}",
+            "To": "={{ $json.to }}",
+            "Action Time": "={{ $json.actionTime }}",
+            "Received Time": "={{ $json.receivedTime }}",
+            "Response Time": "={{ $json.responseTime }}",
+            "Message ID": "={{ $json.messageId }}",
+            "Thread ID": "={{ $json.threadId }}",
+            "emailLink": "={{ $json.emailLink }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Agent",
+              "displayName": "Agent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Action Type",
+              "displayName": "Action Type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Subject",
+              "displayName": "Subject",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "From",
+              "displayName": "From",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "To",
+              "displayName": "To",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Action Time",
+              "displayName": "Action Time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Received Time",
+              "displayName": "Received Time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Response Time",
+              "displayName": "Response Time",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Message ID",
+              "displayName": "Message ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Thread ID",
+              "displayName": "Thread ID",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "emailLink",
+              "displayName": "emailLink",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2352,
+        480
+      ],
+      "id": "b7b89e4b-5f17-4b88-b078-a6d59a17494c",
+      "name": "Append to Sheet1",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PckQ2vU6QwxB7Jzv",
+          "name": "Info Gmail"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        896,
+        480
+      ],
+      "id": "4e3438e4-f06c-47bf-ac68-e41693e45960",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const yesterday = new Date();\nyesterday.setDate(yesterday.getDate() - 1);\n\nconst today = new Date();\n\nconst formatDate = (date) => date.toISOString().split('T')[0].replace(/-/g, '/');\n\nreturn {\n  query: `label:sent after:${formatDate(yesterday)} before:${formatDate(today)}`\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1136,
+        480
+      ],
+      "name": "Generate Precise Date",
+      "id": "353679fc-15a6-44a5-a6d2-1bb2b6255391"
+    }
+  ],
+  "connections": {
+    "Get Sent Emails1": {
+      "main": [
+        [
+          {
+            "node": "Classify Emails1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Emails1": {
+      "main": [
+        [
+          {
+            "node": "Get Thread Details1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Thread Details1": {
+      "main": [
+        [
+          {
+            "node": "Calculate Response Time1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Response Time1": {
+      "main": [
+        [
+          {
+            "node": "Append to Sheet1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate Precise Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Precise Date": {
+      "main": [
+        [
+          {
+            "node": "Get Sent Emails1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "b97c094a8ee4c8536e3b57f45eec8a3dce3573f297dead686e36494a2fb3d0f4"
+  }
+}
